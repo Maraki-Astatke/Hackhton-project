@@ -8,10 +8,19 @@ export const getOrCreateTeamChat = async (req, res) => {
     const { teamId } = req.params;
     const userId = req.user.id;
 
-    // Verify user is a team member
+    // Verify user is a team member (handle type conversion)
+    const teamIdInt = parseInt(teamId);
+    const userIdInt = parseInt(userId);
+    
+    if (isNaN(teamIdInt) || isNaN(userIdInt)) {
+      return res.status(400).json({
+        message: 'Invalid team ID or user ID'
+      });
+    }
+
     const memberCheck = await query(
-      'SELECT user_id FROM team_members WHERE team_id = $1 AND user_id = $2',
-      [teamId, userId]
+      'SELECT user_id, role FROM team_members WHERE team_id = $1 AND user_id = $2',
+      [teamIdInt, userIdInt]
     );
 
     if (memberCheck.rows.length === 0) {
@@ -20,9 +29,9 @@ export const getOrCreateTeamChat = async (req, res) => {
       });
     }
 
-    // Check if chat exists for this team
+    // Check if team chat exists for this team (not sponsor_team chat)
     let chatResult = await query(
-      'SELECT * FROM chats WHERE team_id = $1',
+      `SELECT * FROM chats WHERE team_id = $1 AND chat_type = 'team'`,
       [teamId]
     );
 
@@ -133,10 +142,19 @@ export const getChatMessages = async (req, res) => {
     const userId = req.user.id;
     const { limit = 50, offset = 0 } = req.query;
 
-    // Verify user is a team member
+    // Verify user is a team member (handle type conversion)
+    const teamIdInt = parseInt(teamId);
+    const userIdInt = parseInt(userId);
+    
+    if (isNaN(teamIdInt) || isNaN(userIdInt)) {
+      return res.status(400).json({
+        message: 'Invalid team ID or user ID'
+      });
+    }
+
     const memberCheck = await query(
       'SELECT user_id FROM team_members WHERE team_id = $1 AND user_id = $2',
-      [teamId, userId]
+      [teamIdInt, userIdInt]
     );
 
     if (memberCheck.rows.length === 0) {
@@ -145,9 +163,9 @@ export const getChatMessages = async (req, res) => {
       });
     }
 
-    // Get chat for team
+    // Get team chat (not sponsor_team chat)
     const chatResult = await query(
-      'SELECT id FROM chats WHERE team_id = $1',
+      `SELECT id FROM chats WHERE team_id = $1 AND chat_type = 'team'`,
       [teamId]
     );
 
@@ -201,10 +219,19 @@ export const sendMessage = async (req, res) => {
       });
     }
 
-    // Verify user is a team member
+    // Verify user is a team member (handle type conversion)
+    const teamIdInt = parseInt(teamId);
+    const userIdInt = parseInt(userId);
+    
+    if (isNaN(teamIdInt) || isNaN(userIdInt)) {
+      return res.status(400).json({
+        message: 'Invalid team ID or user ID'
+      });
+    }
+
     const memberCheck = await query(
       'SELECT user_id FROM team_members WHERE team_id = $1 AND user_id = $2',
-      [teamId, userId]
+      [teamIdInt, userIdInt]
     );
 
     if (memberCheck.rows.length === 0) {
@@ -213,9 +240,9 @@ export const sendMessage = async (req, res) => {
       });
     }
 
-    // Get or create chat
+    // Get or create team chat (not sponsor_team chat)
     let chatResult = await query(
-      'SELECT id FROM chats WHERE team_id = $1',
+      `SELECT id FROM chats WHERE team_id = $1 AND chat_type = 'team'`,
       [teamId]
     );
 
@@ -689,7 +716,7 @@ export const sendSponsorTeamMessage = async (req, res) => {
           `INSERT INTO chat_participants (chat_id, user_id, joined_at, is_active, role)
            VALUES ($1, $2, NOW(), true, $3)
            ON CONFLICT (chat_id, user_id) DO UPDATE 
-           SET is_active = true, joined_at = NOW()`,
+           SET is_active = true, joined_at = NOW(), role = EXCLUDED.role`,
           [chatId, member.user_id, member.role || 'member']
         );
       }
@@ -747,6 +774,15 @@ export const sendSponsorTeamMessage = async (req, res) => {
       [userId]
     );
 
+    // Get sender's actual role from chat_participants to determine if they're a sponsor or team member
+    const senderParticipantResult = await query(
+      `SELECT role FROM chat_participants 
+       WHERE chat_id = $1 AND user_id = $2`,
+      [chatId, userId]
+    );
+    const senderChatRole = senderParticipantResult.rows[0]?.role || (isSponsor ? 'sponsor' : 'member');
+    const isActuallySponsor = senderChatRole === 'sponsor';
+
     const msg = messageResult.rows[0];
     const newMessage = {
       id: msg.id,
@@ -756,7 +792,7 @@ export const sendSponsorTeamMessage = async (req, res) => {
       created_at: msg.created_at || msg.sent_at,
       username: senderResult.rows[0].username,
       email: senderResult.rows[0].email,
-      role: senderResult.rows[0].role
+      role: senderChatRole // Use role from chat_participants, not users table
     };
 
     // Get team name for notifications
@@ -776,11 +812,9 @@ export const sendSponsorTeamMessage = async (req, res) => {
 
     // Get sender username
     const senderUsername = senderResult.rows[0].username;
-    const senderRole = isSponsor ? 'sponsor' : 'team member';
 
-    // Create notifications for participants not currently viewing the chat
-    // Note: Since this is REST API, we can't check Socket.IO rooms, so we'll notify all participants
-    // The Socket.IO handler will handle the room-based filtering
+    // Create notifications for all participants (except sender)
+    // This ensures both sponsors and participants get notified when messages are sent
     const io = getIO();
 
     for (const participant of participantsResult.rows) {
@@ -788,9 +822,9 @@ export const sendSponsorTeamMessage = async (req, res) => {
       if (participant.user_id === userId) continue;
 
       try {
-        // Determine notification message based on sender role
+        // Determine notification message based on sender's actual role in chat
         let notificationMessage;
-        if (isSponsor) {
+        if (isActuallySponsor) {
           notificationMessage = `${senderUsername} (Sponsor) sent a message in ${teamName}`;
         } else {
           notificationMessage = `${senderUsername} sent a message in ${teamName}`;

@@ -9,6 +9,8 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "migrate:fix-status": "node run-migration.js",
     "migrate:oauth": "node run-oauth-migration.js",
+    "migrate:notifications": "node run-notifications-migration.js",
+    "backfill:notifications": "node backfill-connection-notifications.js",
     "check-tables": "node check-tables.js",
     "fix-weight-constraint": "node fix-weight-constraint.js"
   },

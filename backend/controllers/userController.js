@@ -292,7 +292,7 @@ export const getMyProfile = async (req, res) => {
   try {
     const result = await query(
       `SELECT id, email, username, bio, skills, profile_picture_url, 
-              role, profile_visibility, is_verified, created_at, updated_at
+              role, profile_visibility, is_verified, is_approved, created_at, updated_at
        FROM users 
        WHERE id = $1`,
       [req.user.id]

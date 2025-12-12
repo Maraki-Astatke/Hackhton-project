@@ -16,7 +16,7 @@ export const authenticateToken = async (req, res, next) => {
     
     // Get user from database to ensure they still exist
     const userResult = await query(
-      'SELECT id, email, username, role, profile_picture_url FROM users WHERE id = $1',
+      'SELECT id, email, username, role, profile_picture_url, is_approved FROM users WHERE id = $1',
       [decoded.userId]
     );
 
@@ -46,4 +46,15 @@ export const requireRole = (roles) => {
     }
     next();
   };
+};
+
+// Middleware to check if organizer is approved
+export const requireApprovedOrganizer = (req, res, next) => {
+  if (req.user.role === 'organizer' && !req.user.is_approved) {
+    return res.status(403).json({
+      message: 'Your organizer account is pending approval. Please wait for admin approval.',
+      requiresApproval: true
+    });
+  }
+  next();
 };

@@ -43,27 +43,34 @@ export const register = async (req, res) => {
     const saltRounds = 12;
     const hashedPassword = await bcrypt.hash(password, saltRounds);
 
-    // Create user
+    // Create user (trigger will automatically set is_approved based on role)
     const result = await query(
       `INSERT INTO users (email, password_hash, username, role) 
        VALUES ($1, $2, $3, $4) 
-       RETURNING id, email, username, role, profile_picture_url, created_at`,
+       RETURNING id, email, username, role, profile_picture_url, created_at, is_approved`,
       [trimmedEmail, hashedPassword, trimmedUsername, role]
     );
 
     const user = result.rows[0];
     const token = generateToken(user.id);
 
+    // Check if organizer needs approval
+    const needsApproval = role === 'organizer' && !user.is_approved;
+
     res.status(201).json({
-      message: 'User registered successfully',
+      message: needsApproval 
+        ? 'Registration successful! Your organizer account is pending admin approval. You will be notified once approved.'
+        : 'User registered successfully',
       token,
       user: {
         id: user.id,
         email: user.email,
         username: user.username,
         role: user.role,
-        profile_picture_url: user.profile_picture_url
-      }
+        profile_picture_url: user.profile_picture_url,
+        is_approved: user.is_approved
+      },
+      needsApproval
     });
 
   } catch (error) {
@@ -135,9 +142,9 @@ export const login = async (req, res) => {
 // Get current user profile
 export const getMe = async (req, res) => {
   try {
-    // Ensure we return all necessary user fields including role
+    // Ensure we return all necessary user fields including role and approval status
     const userResult = await query(
-      'SELECT id, email, username, role, profile_picture_url, created_at FROM users WHERE id = $1',
+      'SELECT id, email, username, role, profile_picture_url, created_at, is_approved FROM users WHERE id = $1',
       [req.user.id]
     );
 

@@ -26,6 +26,7 @@ import certificateRoutes from './routes/certificates.js';
 import sponsorRoutes from './routes/sponsors.js';
 import chatRoutes from './routes/chat.js';
 import notificationRoutes from './routes/notifications.js';
+import adminRoutes from './routes/admin.js';
 
 dotenv.config();
 
@@ -96,6 +97,7 @@ app.use('/api/certificates', certificateRoutes);
 app.use('/api/sponsors', sponsorRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/admin', adminRoutes);
 
 // Test route
 app.get('/api/health', (req, res) => {
@@ -241,10 +243,18 @@ io.on('connection', (socket) => {
   // Join team chat room
   socket.on('join-team-chat', async (teamId) => {
     try {
-      // Verify user is a team member
+      // Verify user is a team member (handle type conversion)
+      const teamIdInt = parseInt(teamId);
+      const userIdInt = parseInt(socket.userId);
+      
+      if (isNaN(teamIdInt) || isNaN(userIdInt)) {
+        socket.emit('error', { message: 'Invalid team ID or user ID' });
+        return;
+      }
+
       const memberCheck = await query(
         'SELECT user_id FROM team_members WHERE team_id = $1 AND user_id = $2',
-        [teamId, socket.userId]
+        [teamIdInt, userIdInt]
       );
 
       if (memberCheck.rows.length === 0) {
@@ -252,12 +262,12 @@ io.on('connection', (socket) => {
         return;
       }
 
-      const room = `team-${teamId}`;
+      const room = `team-${teamIdInt}`;
       socket.join(room);
-      socket.currentTeam = teamId;
+      socket.currentTeam = teamIdInt;
       
       console.log(`User ${socket.username} joined team chat: ${room}`);
-      socket.emit('joined-team-chat', { teamId });
+      socket.emit('joined-team-chat', { teamId: teamIdInt });
     } catch (error) {
       console.error('Join team chat error:', error);
       socket.emit('error', { message: 'Failed to join team chat' });
@@ -266,7 +276,8 @@ io.on('connection', (socket) => {
 
   // Leave team chat room
   socket.on('leave-team-chat', (teamId) => {
-    const room = `team-${teamId}`;
+    const teamIdInt = parseInt(teamId);
+    const room = `team-${teamIdInt}`;
     socket.leave(room);
     socket.currentTeam = null;
     console.log(`User ${socket.username} left team chat: ${room}`);
@@ -282,10 +293,18 @@ io.on('connection', (socket) => {
         return;
       }
 
-      // Verify user is a team member
+      // Verify user is a team member (handle type conversion)
+      const teamIdInt = parseInt(teamId);
+      const userIdInt = parseInt(socket.userId);
+      
+      if (isNaN(teamIdInt) || isNaN(userIdInt)) {
+        socket.emit('error', { message: 'Invalid team ID or user ID' });
+        return;
+      }
+
       const memberCheck = await query(
         'SELECT user_id FROM team_members WHERE team_id = $1 AND user_id = $2',
-        [teamId, socket.userId]
+        [teamIdInt, userIdInt]
       );
 
       if (memberCheck.rows.length === 0) {
@@ -293,10 +312,10 @@ io.on('connection', (socket) => {
         return;
       }
 
-      // Get or create chat
+      // Get or create team chat (not sponsor_team chat)
       let chatResult = await query(
-        'SELECT id FROM chats WHERE team_id = $1',
-        [teamId]
+        `SELECT id FROM chats WHERE team_id = $1 AND chat_type = 'team'`,
+        [teamIdInt]
       );
 
       let chatId;
@@ -304,9 +323,9 @@ io.on('connection', (socket) => {
         // Get team lead for created_by
         const teamLeadResult = await query(
           'SELECT user_id FROM team_members WHERE team_id = $1 AND role = $2',
-          [teamId, 'lead']
+          [teamIdInt, 'lead']
         );
-        const createdBy = teamLeadResult.rows[0]?.user_id || socket.userId;
+        const createdBy = teamLeadResult.rows[0]?.user_id || userIdInt;
 
         // Try different combinations - chat_type and created_by are required, updated_at is optional
         let createResult;
@@ -332,7 +351,7 @@ io.on('connection', (socket) => {
         // Add all team members as participants
         const membersResult = await query(
           'SELECT user_id, role FROM team_members WHERE team_id = $1',
-          [teamId]
+          [teamIdInt]
         );
 
         for (const member of membersResult.rows) {
@@ -404,19 +423,19 @@ io.on('connection', (socket) => {
       };
 
       // Broadcast to all team members in the room
-      const room = `team-${teamId}`;
+      const room = `team-${teamIdInt}`;
       io.to(room).emit('new-message', newMessage);
 
       // Get all team members to notify those not in the chat
       const allMembersResult = await query(
         'SELECT user_id FROM team_members WHERE team_id = $1',
-        [teamId]
+        [teamIdInt]
       );
 
       // Get team name for notification
       const teamResult = await query(
         'SELECT name FROM teams WHERE id = $1',
-        [teamId]
+        [teamIdInt]
       );
       const teamName = teamResult.rows[0]?.name || 'Team';
 
@@ -437,8 +456,8 @@ io.on('connection', (socket) => {
               message: `${socket.username} sent a message in ${teamName}`,
               type: 'chat_message',
               related_entity_type: 'team',
-              related_entity_id: teamId,
-              action_url: `/teams/${teamId}`
+              related_entity_id: teamIdInt,
+              action_url: `/teams/${teamIdInt}`
             });
 
             // Emit real-time notification to user if they're online
@@ -614,7 +633,7 @@ io.on('connection', (socket) => {
             `INSERT INTO chat_participants (chat_id, user_id, joined_at, is_active, role)
              VALUES ($1, $2, NOW(), true, $3)
              ON CONFLICT (chat_id, user_id) DO UPDATE 
-             SET is_active = true, joined_at = NOW()`,
+             SET is_active = true, joined_at = NOW(), role = EXCLUDED.role`,
             [chatId, member.user_id, member.role || 'member']
           );
         }
@@ -663,6 +682,15 @@ io.on('connection', (socket) => {
         // Ignore
       }
 
+      // Get sender's actual role from chat_participants to determine if they're a sponsor or team member
+      const senderParticipantResult = await query(
+        `SELECT role FROM chat_participants 
+         WHERE chat_id = $1 AND user_id = $2`,
+        [chatId, socket.userId]
+      );
+      const senderChatRole = senderParticipantResult.rows[0]?.role || (isSponsor ? 'sponsor' : 'member');
+      const isActuallySponsor = senderChatRole === 'sponsor';
+
       const msg = messageResult.rows[0];
       const newMessage = {
         id: msg.id,
@@ -670,7 +698,8 @@ io.on('connection', (socket) => {
         sender_id: msg.sender_id || msg.user_id,
         message: msg.message || msg.content,
         created_at: msg.created_at || msg.sent_at,
-        username: socket.username
+        username: socket.username,
+        role: senderChatRole // Use role from chat_participants, not users table
       };
 
       // Broadcast to sponsor-team chat room
@@ -692,40 +721,35 @@ io.on('connection', (socket) => {
       );
       const teamName = teamResult.rows[0]?.name || 'Team';
 
-      // Notify participants who are not currently in the chat room
+      // Create notifications for all participants (except sender)
+      // This ensures both sponsors and participants get notified when messages are sent
       for (const participant of participantsResult.rows) {
         // Skip the sender
         if (participant.user_id === socket.userId) continue;
 
-        // Check if participant is in the room (they would have received the message already)
-        const socketsInRoom = await io.in(room).fetchSockets();
-        const isInRoom = socketsInRoom.some(s => s.userId === participant.user_id);
-
-        if (!isInRoom) {
-          // Create notification for offline/away participants
-          try {
-            // Determine notification message based on sender role
-            let notificationMessage;
-            if (isSponsor) {
-              notificationMessage = `${socket.username} (Sponsor) sent a message in ${teamName}`;
-            } else {
-              notificationMessage = `${socket.username} sent a message in ${teamName}`;
-            }
-
-            const notification = await createNotification(participant.user_id, {
-              title: 'New Sponsor-Team Message',
-              message: notificationMessage,
-              type: 'sponsor_team_chat_message',
-              related_entity_type: 'team',
-              related_entity_id: teamId,
-              action_url: `/teams/${teamId}?chat=sponsor`
-            });
-
-            // Emit real-time notification to user if they're online
-            io.to(`user-${participant.user_id}`).emit('new-notification', notification);
-          } catch (error) {
-            console.error('Error creating sponsor-team chat notification:', error);
+        try {
+          // Determine notification message based on sender's actual role in chat
+          let notificationMessage;
+          if (isActuallySponsor) {
+            notificationMessage = `${socket.username} (Sponsor) sent a message in ${teamName}`;
+          } else {
+            notificationMessage = `${socket.username} sent a message in ${teamName}`;
           }
+
+          const notification = await createNotification(participant.user_id, {
+            title: 'New Sponsor-Team Message',
+            message: notificationMessage,
+            type: 'sponsor_team_chat_message',
+            related_entity_type: 'team',
+            related_entity_id: teamId,
+            action_url: `/teams/${teamId}?chat=sponsor`
+          });
+
+          // Emit real-time notification to user if they're online
+          io.to(`user-${participant.user_id}`).emit('new-notification', notification);
+        } catch (error) {
+          console.error(`Error creating sponsor-team chat notification for user ${participant.user_id}:`, error);
+          // Continue with other participants even if one fails
         }
       }
 

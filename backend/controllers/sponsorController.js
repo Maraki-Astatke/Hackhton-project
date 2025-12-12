@@ -1525,13 +1525,23 @@ export const createConnectionRequest = async (req, res) => {
     const request = result.rows[0];
 
     // Create notification for team/participant (non-blocking)
+    console.log('🔔 Starting notification creation for connection request:', {
+      requestId: request.id,
+      target_type,
+      targetIdInt,
+      sponsorId
+    });
+
     try {
       if (target_type === 'team') {
+        console.log('🔔 Target is a team, fetching team members...');
         // Get all team members (not just the lead)
         const teamMembers = await query(
           'SELECT user_id, role FROM team_members WHERE team_id = $1',
           [targetIdInt]
         );
+        
+        console.log(`🔔 Found ${teamMembers.rows.length} team members`);
         
         if (teamMembers.rows.length > 0) {
           const sponsorInfo = await query(
@@ -1540,11 +1550,15 @@ export const createConnectionRequest = async (req, res) => {
           );
           
           const sponsorUsername = sponsorInfo.rows[0]?.username || 'A sponsor';
+          console.log(`🔔 Sponsor username: ${sponsorUsername}`);
+          
           const io = getIO();
+          console.log(`🔔 Socket.io available: ${!!io}`);
           
           // Notify all team members
           for (const member of teamMembers.rows) {
             try {
+              console.log(`🔔 Creating notification for team member ${member.user_id}...`);
               const notification = await createNotification(member.user_id, {
                 title: 'New Connection Request',
                 message: `${sponsorUsername} wants to connect with your team`,
@@ -1554,41 +1568,69 @@ export const createConnectionRequest = async (req, res) => {
                 action_url: `/teams/${targetIdInt}?tab=requests`
               });
 
+              console.log(`✅ Notification created for team member ${member.user_id}, ID: ${notification.id}`);
+
               // Emit real-time notification via Socket.io
               if (io) {
                 io.to(`user-${member.user_id}`).emit('new-notification', notification);
+                console.log(`📡 Emitted Socket.io notification to user-${member.user_id}`);
               }
             } catch (memberNotificationError) {
-              console.error(`Failed to notify team member ${member.user_id}:`, memberNotificationError);
+              console.error(`❌ Failed to notify team member ${member.user_id}:`, memberNotificationError);
+              console.error('Error details:', {
+                message: memberNotificationError.message,
+                code: memberNotificationError.code,
+                detail: memberNotificationError.detail,
+                stack: memberNotificationError.stack
+              });
               // Continue with other members even if one fails
             }
           }
+        } else {
+          console.warn('⚠️ No team members found for team', targetIdInt);
         }
       } else {
+        console.log('🔔 Target is a participant, creating notification...');
         // Notify participant
         const sponsorInfo = await query(
           'SELECT username FROM users WHERE id = $1',
           [sponsorId]
         );
         
+        const sponsorUsername = sponsorInfo.rows[0]?.username || 'A sponsor';
+        console.log(`🔔 Sponsor username: ${sponsorUsername}, Target user ID: ${targetIdInt}`);
+        
         const notification = await createNotification(targetIdInt, {
           title: 'New Connection Request',
-          message: `${sponsorInfo.rows[0]?.username || 'A sponsor'} wants to connect with you`,
+          message: `${sponsorUsername} wants to connect with you`,
           type: 'connection_request',
           related_entity_type: 'connection_request',
           related_entity_id: request.id,
           action_url: `/profile?tab=requests`
         });
 
+        console.log(`✅ Notification created for participant ${targetIdInt}, ID: ${notification.id}`);
+
         // Emit real-time notification via Socket.io
         const io = getIO();
         if (io) {
           io.to(`user-${targetIdInt}`).emit('new-notification', notification);
+          console.log(`📡 Emitted Socket.io notification to user-${targetIdInt}`);
+        } else {
+          console.warn('⚠️ Socket.io not available');
         }
       }
+      console.log('✅ Notification creation completed successfully');
     } catch (notificationError) {
       // Don't fail the request if notification fails
-      console.error('⚠️ Failed to create notification for connection request:', notificationError);
+      console.error('❌ Failed to create notification for connection request:', notificationError);
+      console.error('Error details:', {
+        message: notificationError.message,
+        code: notificationError.code,
+        detail: notificationError.detail,
+        constraint: notificationError.constraint,
+        stack: notificationError.stack
+      });
       console.error('⚠️ Connection request was still created successfully');
     }
 

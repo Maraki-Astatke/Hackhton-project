@@ -8,7 +8,7 @@ import {
   removeMentorFromTeam,
   getHackathonTeams
 } from '../controllers/organizerMentorController.js';
-import { authenticateToken, requireRole } from '../middleware/auth.js';
+import { authenticateToken, requireRole, requireApprovedOrganizer } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -17,6 +17,9 @@ router.use(authenticateToken);
 
 // All routes require organizer role
 router.use(requireRole(['organizer']));
+
+// All routes require approved organizer
+router.use(requireApprovedOrganizer);
 
 // Get all mentors
 router.get('/mentors', getAllMentors);

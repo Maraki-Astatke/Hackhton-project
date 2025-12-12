@@ -81,6 +81,13 @@ export const getNotifications = async (req, res) => {
     const userId = req.user.id;
     const { unread_only = false, limit = 50 } = req.query;
 
+    console.log('📥 Fetching notifications for user:', {
+      userId,
+      userIdType: typeof userId,
+      unread_only,
+      limit
+    });
+
     let whereClause = 'WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > NOW())';
     let queryParams = [userId];
 
@@ -96,6 +103,8 @@ export const getNotifications = async (req, res) => {
       [...queryParams, parseInt(limit)]
     );
 
+    console.log(`📊 Found ${result.rows.length} notifications for user ${userId}`);
+
     // Get unread count
     const unreadCountResult = await query(
       `SELECT COUNT(*) as count 
@@ -105,13 +114,26 @@ export const getNotifications = async (req, res) => {
       [userId]
     );
 
+    const unreadCount = parseInt(unreadCountResult.rows[0].count);
+    console.log(`📊 Unread count for user ${userId}: ${unreadCount}`);
+
+    // Log notification types for debugging
+    if (result.rows.length > 0) {
+      const types = result.rows.map(n => n.type);
+      console.log('📋 Notification types:', types);
+    }
+
     res.json({
       notifications: result.rows,
-      unread_count: parseInt(unreadCountResult.rows[0].count)
+      unread_count: unreadCount
     });
 
   } catch (error) {
-    console.error('Get notifications error:', error);
+    console.error('❌ Get notifications error:', error);
+    console.error('Error details:', {
+      message: error.message,
+      stack: error.stack
+    });
     res.status(500).json({
       message: 'Internal server error fetching notifications'
     });

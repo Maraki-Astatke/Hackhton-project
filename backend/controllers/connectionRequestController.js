@@ -305,7 +305,7 @@ export const approveConnectionRequest = async (req, res) => {
             `INSERT INTO chat_participants (chat_id, user_id, joined_at, is_active, role)
              VALUES ($1, $2, NOW(), true, $3)
              ON CONFLICT (chat_id, user_id) DO UPDATE 
-             SET is_active = true, joined_at = NOW()`,
+             SET is_active = true, joined_at = NOW(), role = EXCLUDED.role`,
             [chatId, memberUserId, member.role || 'member']
           );
         }
@@ -317,7 +317,7 @@ export const approveConnectionRequest = async (req, res) => {
           `INSERT INTO chat_participants (chat_id, user_id, joined_at, is_active, role)
            VALUES ($1, $2, NOW(), true, 'sponsor')
            ON CONFLICT (chat_id, user_id) DO UPDATE 
-           SET is_active = true, joined_at = NOW()`,
+           SET is_active = true, joined_at = NOW(), role = 'sponsor'`,
           [chatId, sponsorIdInt]
         );
       }
@@ -332,6 +332,7 @@ export const approveConnectionRequest = async (req, res) => {
       ? targetInfo.rows[0]?.name
       : targetInfo.rows[0]?.username;
 
+    console.log('🔔 Starting approval notification creation for sponsor:', sponsorIdInt);
     try {
       // Verify sponsor user exists before creating notification
       const sponsorCheck = await query(
@@ -340,8 +341,9 @@ export const approveConnectionRequest = async (req, res) => {
       );
 
       if (sponsorCheck.rows.length === 0) {
-        console.error('Sponsor user not found for notification:', sponsorIdInt);
+        console.error('❌ Sponsor user not found for notification:', sponsorIdInt);
       } else {
+        console.log(`🔔 Creating approval notification for sponsor ${sponsorIdInt}, target: ${targetName}`);
         const notification = await createNotification(sponsorIdInt, {
           title: 'Connection Request Approved',
           message: `Your connection request to ${targetName} has been approved`,
@@ -353,19 +355,24 @@ export const approveConnectionRequest = async (req, res) => {
             : `/profile/${targetIdInt}?chat=true`
         });
 
+        console.log(`✅ Approval notification created, ID: ${notification.id}`);
+
         // Emit real-time notification via Socket.io
         const io = getIO();
         if (io) {
           io.to(`user-${sponsorIdInt}`).emit('new-notification', notification);
-          console.log('Sent real-time approval notification to sponsor:', sponsorIdInt);
+          console.log(`📡 Sent real-time approval notification to sponsor ${sponsorIdInt}`);
+        } else {
+          console.warn('⚠️ Socket.io not available for approval notification');
         }
       }
     } catch (notificationError) {
-      console.error('Failed to create approval notification for sponsor:', notificationError);
+      console.error('❌ Failed to create approval notification for sponsor:', notificationError);
       console.error('Notification error details:', {
         message: notificationError.message,
         code: notificationError.code,
         detail: notificationError.detail,
+        constraint: notificationError.constraint,
         stack: notificationError.stack,
         sponsorId: sponsorIdInt,
         sponsorIdType: typeof sponsorIdInt
@@ -478,6 +485,7 @@ export const declineConnectionRequest = async (req, res) => {
       ? targetInfo.rows[0]?.name
       : targetInfo.rows[0]?.username;
 
+    console.log('🔔 Starting decline notification creation for sponsor:', sponsorIdInt);
     try {
       // Verify sponsor user exists before creating notification
       const sponsorCheck = await query(
@@ -486,8 +494,9 @@ export const declineConnectionRequest = async (req, res) => {
       );
 
       if (sponsorCheck.rows.length === 0) {
-        console.error('Sponsor user not found for notification:', sponsorIdInt);
+        console.error('❌ Sponsor user not found for notification:', sponsorIdInt);
       } else {
+        console.log(`🔔 Creating decline notification for sponsor ${sponsorIdInt}, target: ${targetName}`);
         const notification = await createNotification(sponsorIdInt, {
           title: 'Connection Request Declined',
           message: `Your connection request to ${targetName} has been declined`,
@@ -496,19 +505,24 @@ export const declineConnectionRequest = async (req, res) => {
           related_entity_id: requestIdInt
         });
 
+        console.log(`✅ Decline notification created, ID: ${notification.id}`);
+
         // Emit real-time notification via Socket.io
         const io = getIO();
         if (io) {
           io.to(`user-${sponsorIdInt}`).emit('new-notification', notification);
-          console.log('Sent real-time decline notification to sponsor:', sponsorIdInt);
+          console.log(`📡 Sent real-time decline notification to sponsor ${sponsorIdInt}`);
+        } else {
+          console.warn('⚠️ Socket.io not available for decline notification');
         }
       }
     } catch (notificationError) {
-      console.error('Failed to create decline notification for sponsor:', notificationError);
+      console.error('❌ Failed to create decline notification for sponsor:', notificationError);
       console.error('Notification error details:', {
         message: notificationError.message,
         code: notificationError.code,
         detail: notificationError.detail,
+        constraint: notificationError.constraint,
         stack: notificationError.stack,
         sponsorId: sponsorIdInt,
         sponsorIdType: typeof sponsorIdInt

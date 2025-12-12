@@ -29,6 +29,13 @@ export const createHackathon = async (req, res) => {
       });
     }
 
+    // Check if organizer is approved
+    if (!req.user.is_approved) {
+      return res.status(403).json({
+        message: 'Your organizer account is pending approval. Please wait for admin approval before creating hackathons.'
+      });
+    }
+
     // datetime-local sends "YYYY-MM-DDTHH:mm" (local time, no timezone)
     // PostgreSQL TIMESTAMP columns store these as-is in the server's timezone
     // For consistency, we'll use them as-is and let PostgreSQL handle the storage
