@@ -6,7 +6,8 @@ import {
   generateCertificate,
   verifyCertificate,
   bulkGenerateCertificates,
-  autoGenerateCertificates
+  autoGenerateCertificates,
+  downloadCertificate
 } from '../controllers/certificateController.js';
 import { authenticateToken } from '../middleware/auth.js';
 
@@ -17,8 +18,9 @@ router.get('/verify/:certificateNumber', verifyCertificate);
 
 // Protected routes (require authentication)
 router.get('/', authenticateToken, getMyCertificates);
-router.get('/:id', authenticateToken, getCertificateById);
 router.get('/hackathon/:hackathonId', authenticateToken, getHackathonCertificates);
+router.get('/:id/download', authenticateToken, downloadCertificate);
+router.get('/:id', authenticateToken, getCertificateById);
 router.post('/', authenticateToken, generateCertificate);
 router.post('/bulk', authenticateToken, bulkGenerateCertificates);
 router.post('/auto-generate', authenticateToken, autoGenerateCertificates);

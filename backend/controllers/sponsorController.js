@@ -452,17 +452,91 @@ export const deleteSponsorship = async (req, res) => {
 // Get sponsorship tiers
 export const getSponsorshipTiers = async (req, res) => {
   try {
-    const result = await query(
+    // First, check if table exists, if not create it
+    try {
+      await query('SELECT 1 FROM sponsorship_tiers LIMIT 1');
+    } catch (tableError) {
+      // Table doesn't exist, create it
+      console.log('sponsorship_tiers table not found. Creating table...');
+      await query(`
+        CREATE TABLE IF NOT EXISTS sponsorship_tiers (
+          id SERIAL PRIMARY KEY,
+          name VARCHAR(100) NOT NULL UNIQUE,
+          description TEXT,
+          min_amount DECIMAL(10, 2) NOT NULL,
+          benefits TEXT[] DEFAULT ARRAY[]::TEXT[],
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        )
+      `);
+    }
+
+    // First, check if tiers exist
+    let result = await query(
       'SELECT * FROM sponsorship_tiers ORDER BY min_amount ASC'
     );
+
+    // If no tiers exist, create the default tiers
+    if (result.rows.length === 0) {
+      console.log('No sponsorship tiers found. Creating default tiers...');
+      
+      const defaultTiers = [
+        {
+          name: 'Bronze',
+          description: 'Basic sponsorship tier with essential benefits',
+          min_amount: 500.00,
+          benefits: ['Logo on event website', 'Social media mention', 'Thank you in closing ceremony']
+        },
+        {
+          name: 'Silver',
+          description: 'Enhanced sponsorship tier with increased visibility',
+          min_amount: 1500.00,
+          benefits: ['All Bronze benefits', 'Logo on event banners', 'Booth space at event', 'Mention in opening ceremony']
+        },
+        {
+          name: 'Gold',
+          description: 'Premium sponsorship tier with maximum exposure',
+          min_amount: 5000.00,
+          benefits: ['All Silver benefits', 'Keynote speaking opportunity', 'Premium booth location', 'Logo on all promotional materials', 'Dedicated social media posts']
+        },
+        {
+          name: 'Platinum',
+          description: 'Elite sponsorship tier with exclusive benefits',
+          min_amount: 10000.00,
+          benefits: ['All Gold benefits', 'Title sponsorship opportunity', 'Exclusive networking event', 'Custom branding opportunities', 'Direct access to participants']
+        }
+      ];
+
+      // Insert default tiers
+      for (const tier of defaultTiers) {
+        try {
+          await query(
+            `INSERT INTO sponsorship_tiers (name, description, min_amount, benefits)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (name) DO NOTHING`,
+            [tier.name, tier.description, tier.min_amount, tier.benefits]
+          );
+        } catch (insertError) {
+          console.error(`Error inserting tier ${tier.name}:`, insertError);
+          // Continue with other tiers
+        }
+      }
+
+      // Fetch the tiers again
+      result = await query(
+        'SELECT * FROM sponsorship_tiers ORDER BY min_amount ASC'
+      );
+    }
 
     res.json({
       tiers: result.rows
     });
   } catch (error) {
     console.error('Get sponsorship tiers error:', error);
+    console.error('Error details:', error.stack);
     res.status(500).json({
-      message: 'Internal server error fetching sponsorship tiers'
+      message: 'Internal server error fetching sponsorship tiers',
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }
 };
@@ -1115,6 +1189,42 @@ export const getSponsoredProjects = async (req, res) => {
 
 // ========== ORGANIZER SPONSORSHIP MANAGEMENT ==========
 
+// Get all sponsors (for organizers to select when adding sponsors)
+export const getAllSponsors = async (req, res) => {
+  try {
+    // Check if user is organizer
+    if (req.user.role !== 'organizer') {
+      return res.status(403).json({
+        message: 'Only organizers can view all sponsors'
+      });
+    }
+
+    const result = await query(
+      `SELECT 
+        u.id,
+        u.username,
+        u.email,
+        COALESCE(sp.company_name, u.username) as company_name,
+        sp.contact_email,
+        sp.website,
+        sp.logo_url
+       FROM users u
+       LEFT JOIN sponsor_company_profiles sp ON u.id = sp.sponsor_id
+       WHERE u.role = 'sponsor'
+       ORDER BY COALESCE(sp.company_name, u.username) ASC`
+    );
+
+    res.json({
+      sponsors: result.rows
+    });
+  } catch (error) {
+    console.error('Get all sponsors error:', error);
+    res.status(500).json({
+      message: 'Internal server error fetching sponsors'
+    });
+  }
+};
+
 // Get sponsorship requests for organizer's hackathons
 export const getSponsorshipRequests = async (req, res) => {
   try {
@@ -1246,13 +1356,16 @@ export const approveSponsorshipRequest = async (req, res) => {
       });
 
       try {
+        // Get sponsorship amount for notification
+        const sponsorshipAmount = result.rows[0].amount;
+        
         const notification = await createNotification(sponsorId, {
           title: 'Sponsorship Request Approved',
-          message: `Your sponsorship request for "${hackathonName}" has been approved!`,
+          message: `Your sponsorship request for "${hackathonName}" has been approved! Please proceed with payment of $${sponsorshipAmount}.`,
           type: 'sponsorship_approved',
           related_entity_type: 'hackathon',
           related_entity_id: hackathonId,
-          action_url: `/sponsor/sponsorships`
+          action_url: `/sponsor/sponsorships/${requestId}/payment`
         });
 
         console.log('Approval notification created successfully:', notification.id);
@@ -1849,6 +1962,62 @@ export const addSponsorToHackathon = async (req, res) => {
          RETURNING *`,
         [hackathon_id, sponsor_id, tier_id, amountValue]
       );
+    }
+
+    // Notify sponsor that they've been added to the hackathon
+    try {
+      // Fetch hackathon and tier details for the notification
+      const [hackathonInfo, tierInfo] = await Promise.all([
+        query('SELECT name FROM hackathons WHERE id = $1', [hackathon_id]),
+        query('SELECT name FROM sponsorship_tiers WHERE id = $1', [tier_id])
+      ]);
+
+      if (hackathonInfo.rows.length > 0 && tierInfo.rows.length > 0) {
+        const hackathonName = hackathonInfo.rows[0].name;
+        const tierName = tierInfo.rows[0].name;
+
+        console.log('Creating notification for sponsor:', {
+          sponsor_id,
+          hackathonName,
+          tierName,
+          amount: amountValue
+        });
+
+        const notification = await createNotification(sponsor_id, {
+          title: "You've been added as a sponsor",
+          message: `You have been added as a sponsor to "${hackathonName}" with ${tierName} tier ($${amountValue.toLocaleString()})`,
+          type: 'sponsorship_approved',
+          related_entity_type: 'hackathon',
+          related_entity_id: hackathon_id,
+          action_url: `/sponsor/sponsorships`
+        });
+
+        console.log('✅ Notification created successfully for sponsor:', notification.id);
+
+        // Emit real-time notification via Socket.io
+        const io = getIO();
+        if (io) {
+          console.log('Emitting notification via Socket.io to sponsor:', sponsor_id);
+          io.to(`user-${sponsor_id}`).emit('new-notification', notification);
+        } else {
+          console.log('Socket.io not available, notification saved to database only');
+        }
+      } else {
+        console.warn('⚠️ Could not create notification - missing hackathon or tier info:', {
+          hackathonInfoRows: hackathonInfo.rows.length,
+          tierInfoRows: tierInfo.rows.length
+        });
+      }
+    } catch (notificationError) {
+      // Don't fail the request if notification fails
+      console.error('❌ ERROR creating sponsor notification:', notificationError);
+      console.error('Error details:', {
+        message: notificationError.message,
+        code: notificationError.code,
+        detail: notificationError.detail,
+        constraint: notificationError.constraint,
+        stack: notificationError.stack
+      });
     }
 
     res.status(201).json({

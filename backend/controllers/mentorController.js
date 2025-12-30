@@ -1,4 +1,6 @@
 import { query } from '../config/database.js';
+import { createNotification } from './notificationController.js';
+import { getIO } from '../services/socketService.js';
 
 // Get mentor dashboard stats
 export const getMentorStats = async (req, res) => {
@@ -314,6 +316,182 @@ export const getAssignedTeams = async (req, res) => {
   }
 };
 
+// Get sessions for participant's teams
+export const getParticipantSessions = async (req, res) => {
+  try {
+    const participantId = req.user.id;
+    const { limit = 10, hackathon_id } = req.query;
+
+    let result;
+    try {
+      let whereClause = `WHERE tm.user_id = $1`;
+      const queryParams = [participantId];
+
+      if (hackathon_id) {
+        const hackathonIdInt = parseInt(hackathon_id, 10);
+        if (!isNaN(hackathonIdInt)) {
+          whereClause += ` AND ms.hackathon_id = $${queryParams.length + 1}`;
+          // Parse hackathon_id to integer to ensure proper type matching with database
+          queryParams.push(hackathonIdInt);
+        }
+      }
+
+      queryParams.push(limit || 10);
+
+      result = await query(
+        `SELECT 
+          ms.id,
+          ms.title,
+          ms.description,
+          ms.scheduled_at,
+          ms.duration_minutes,
+          ms.status,
+          ms.meeting_link,
+          t.id as team_id,
+          t.name as team_name,
+          p.id as project_id,
+          p.title as project_name,
+          h.id as hackathon_id,
+          h.name as hackathon_name,
+          u.id as mentor_id,
+          u.username as mentor_username,
+          u.profile_picture_url as mentor_profile_picture
+         FROM mentoring_sessions ms
+         JOIN teams t ON ms.team_id = t.id
+         JOIN team_members tm ON t.id = tm.team_id
+         LEFT JOIN mentor_assignments ma ON ms.team_id = ma.team_id AND ms.mentor_id = ma.mentor_id
+         JOIN hackathons h ON ms.hackathon_id = h.id
+         JOIN users u ON ms.mentor_id = u.id
+         LEFT JOIN projects p ON t.id = p.team_id
+         ${whereClause}
+           AND (ma.status = 'active' OR ma.status IS NULL)
+           AND ms.status IN ('scheduled', 'in_progress', 'completed')
+           AND (ms.scheduled_at >= NOW() OR ms.status IN ('completed', 'in_progress'))
+         ORDER BY ms.scheduled_at ASC
+         LIMIT $${queryParams.length}`,
+        queryParams
+      );
+    } catch (error) {
+      if (error.code === '42P01') { // Table does not exist
+        console.warn('⚠️ mentoring_sessions table does not exist. Run migration: node run-mentor-migration.js');
+        return res.json({ sessions: [] });
+      }
+      throw error;
+    }
+
+    const sessions = result.rows.map(session => ({
+      id: session.id,
+      title: session.title,
+      description: session.description,
+      scheduledAt: session.scheduled_at,
+      durationMinutes: session.duration_minutes,
+      status: session.status,
+      meetingLink: session.meeting_link,
+      team: {
+        id: session.team_id,
+        name: session.team_name
+      },
+      project: session.project_id ? {
+        id: session.project_id,
+        name: session.project_name
+      } : null,
+      hackathon: {
+        id: session.hackathon_id,
+        name: session.hackathon_name
+      },
+      mentor: {
+        id: session.mentor_id,
+        username: session.mentor_username,
+        profilePicture: session.mentor_profile_picture
+      }
+    }));
+
+    res.json({ sessions });
+  } catch (error) {
+    console.error('Get participant sessions error:', error);
+    res.status(500).json({
+      message: 'Internal server error fetching participant sessions'
+    });
+  }
+};
+
+// Get mentor availability for participants (for hackathons they're registered in)
+export const getMentorAvailabilityForParticipants = async (req, res) => {
+  try {
+    const participantId = req.user.id;
+    const { hackathon_id } = req.query;
+
+    // Build query to get mentors from hackathons participant is registered for
+    // who have set availability, OR mentors assigned to participant's teams
+    let whereClause = `WHERE r.user_id = $1`;
+    const queryParams = [participantId];
+
+    if (hackathon_id) {
+      const hackathonIdInt = parseInt(hackathon_id, 10);
+      if (!isNaN(hackathonIdInt)) {
+        whereClause += ` AND h.id = $${queryParams.length + 1}`;
+        queryParams.push(hackathonIdInt);
+      }
+    }
+
+    // Get mentors assigned to hackathons participant is registered for, with availability
+    // This includes mentors from hackathon_mentors table who have set availability
+    // Also includes mentors assigned to participant's teams
+    const result = await query(
+      `SELECT DISTINCT
+        u.id as mentor_id,
+        u.username as mentor_username,
+        u.email as mentor_email,
+        u.profile_picture_url as mentor_profile_picture,
+        u.bio as mentor_bio,
+        ma_avail.is_available,
+        ma_avail.available_hours_start,
+        ma_avail.available_hours_end,
+        ma_avail.timezone,
+        ma_avail.notes,
+        ma_avail.updated_at as availability_updated_at,
+        h.id as hackathon_id,
+        h.name as hackathon_name
+       FROM registrations r
+       JOIN hackathons h ON r.hackathon_id = h.id
+       JOIN hackathon_mentors hm ON h.id = hm.hackathon_id
+       JOIN users u ON hm.mentor_id = u.id
+       INNER JOIN mentor_availability ma_avail ON u.id = ma_avail.mentor_id 
+         AND (ma_avail.hackathon_id = h.id OR ma_avail.hackathon_id IS NULL)
+       ${whereClause}
+       ORDER BY ma_avail.updated_at DESC, h.name, u.username`,
+      queryParams
+    );
+
+    const mentors = result.rows.map(row => ({
+      id: row.mentor_id,
+      username: row.mentor_username,
+      email: row.mentor_email,
+      profilePicture: row.mentor_profile_picture,
+      bio: row.mentor_bio,
+      availability: {
+        isAvailable: row.is_available !== false,
+        availableHoursStart: row.available_hours_start,
+        availableHoursEnd: row.available_hours_end,
+        timezone: row.timezone || 'UTC',
+        notes: row.notes,
+        updatedAt: row.availability_updated_at
+      },
+      hackathon: {
+        id: row.hackathon_id,
+        name: row.hackathon_name
+      }
+    }));
+
+    res.json({ mentors });
+  } catch (error) {
+    console.error('Get mentor availability for participants error:', error);
+    res.status(500).json({
+      message: 'Internal server error fetching mentor availability'
+    });
+  }
+};
+
 // Get or update mentor availability
 export const getMentorAvailability = async (req, res) => {
   try {
@@ -426,6 +604,64 @@ export const updateMentorAvailability = async (req, res) => {
     }
 
     const availability = result.rows[0];
+
+    // Notify participants registered in this hackathon about mentor availability update
+    try {
+      const mentorInfo = await query(
+        'SELECT username FROM users WHERE id = $1',
+        [mentorId]
+      );
+      const mentorUsername = mentorInfo.rows[0]?.username || 'A mentor';
+
+      let hackathonName = 'all hackathons';
+      if (hackathon_id) {
+        const hackathonInfo = await query(
+          'SELECT name FROM hackathons WHERE id = $1',
+          [hackathon_id]
+        );
+        hackathonName = hackathonInfo.rows[0]?.name || 'the hackathon';
+      }
+
+      // Get all participants registered in this hackathon (or all if no specific hackathon)
+      let participantsQuery = 'SELECT DISTINCT user_id FROM registrations';
+      const participantsParams = [];
+      
+      if (hackathon_id) {
+        participantsQuery += ' WHERE hackathon_id = $1';
+        participantsParams.push(hackathon_id);
+      }
+
+      const participants = await query(participantsQuery, participantsParams);
+
+      const io = getIO();
+      const availabilityStatus = is_available ? 'available' : 'unavailable';
+
+      // Notify each participant
+      for (const participant of participants.rows) {
+        try {
+          const notification = await createNotification(participant.user_id, {
+            title: 'Mentor Availability Updated',
+            message: `${mentorUsername} is now ${availabilityStatus} for ${hackathonName}`,
+            type: 'mentor_availability_updated',
+            related_entity_type: 'hackathon',
+            related_entity_id: hackathon_id || null,
+            action_url: '/participant/mentors/availability'
+          });
+
+          // Emit real-time notification
+          if (io) {
+            io.to(`user-${participant.user_id}`).emit('new-notification', notification);
+          }
+        } catch (notifError) {
+          console.error(`Failed to notify participant ${participant.user_id}:`, notifError);
+          // Continue with other participants
+        }
+      }
+    } catch (notificationError) {
+      console.error('Error creating availability notifications:', notificationError);
+      // Don't fail the request if notification fails
+    }
+
     res.json({
       message: 'Availability updated successfully',
       availability: {
@@ -625,6 +861,55 @@ export const createSession = async (req, res) => {
        RETURNING *`,
       [mentorId, team_id, hackathon_id, title, description || null, scheduled_at, duration_minutes, meeting_link || null]
     );
+
+    // Notify all team members about the new session
+    try {
+      const mentorInfo = await query(
+        'SELECT username FROM users WHERE id = $1',
+        [mentorId]
+      );
+      const mentorUsername = mentorInfo.rows[0]?.username || 'A mentor';
+
+      const teamInfo = await query(
+        'SELECT name FROM teams WHERE id = $1',
+        [team_id]
+      );
+      const teamName = teamInfo.rows[0]?.name || 'your team';
+
+      // Get all team members
+      const teamMembers = await query(
+        'SELECT user_id FROM team_members WHERE team_id = $1',
+        [team_id]
+      );
+
+      const io = getIO();
+      const scheduledDate = new Date(scheduled_at).toLocaleString();
+
+      // Notify each team member
+      for (const member of teamMembers.rows) {
+        try {
+          const notification = await createNotification(member.user_id, {
+            title: 'New Mentoring Session Scheduled',
+            message: `${mentorUsername} has scheduled a session "${title}" for ${teamName} on ${scheduledDate}`,
+            type: 'mentoring_session_created',
+            related_entity_type: 'team',
+            related_entity_id: team_id,
+            action_url: '/participant/sessions'
+          });
+
+          // Emit real-time notification
+          if (io) {
+            io.to(`user-${member.user_id}`).emit('new-notification', notification);
+          }
+        } catch (notifError) {
+          console.error(`Failed to notify team member ${member.user_id}:`, notifError);
+          // Continue with other members
+        }
+      }
+    } catch (notificationError) {
+      console.error('Error creating session notifications:', notificationError);
+      // Don't fail the request if notification fails
+    }
 
     res.status(201).json({
       message: 'Mentoring session created successfully',

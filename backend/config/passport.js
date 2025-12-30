@@ -13,13 +13,14 @@ const generateToken = (userId) => {
   );
 };
 
-// Google OAuth Strategy
+// Google OAuth Strategy (only initialize if credentials are provided)
+if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
 passport.use(
   new GoogleStrategy(
     {
       clientID: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      callbackURL: process.env.GOOGLE_CALLBACK_URL || '/api/auth/google/callback',
+        callbackURL: process.env.GOOGLE_CALLBACK_URL || `http://localhost:${process.env.PORT || 3004}/api/auth/google/callback`,
     },
     async (accessToken, refreshToken, profile, done) => {
       try {
@@ -96,14 +97,18 @@ passport.use(
     }
   )
 );
+} else {
+  console.warn('⚠️  Google OAuth not configured: GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required');
+}
 
-// GitHub OAuth Strategy
+// GitHub OAuth Strategy (only initialize if credentials are provided)
+if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
 passport.use(
   new GitHubStrategy(
     {
       clientID: process.env.GITHUB_CLIENT_ID,
       clientSecret: process.env.GITHUB_CLIENT_SECRET,
-      callbackURL: process.env.GITHUB_CALLBACK_URL || '/api/auth/github/callback',
+        callbackURL: process.env.GITHUB_CALLBACK_URL || `http://localhost:${process.env.PORT || 3004}/api/auth/github/callback`,
     },
     async (accessToken, refreshToken, profile, done) => {
       try {
@@ -177,6 +182,9 @@ passport.use(
     }
   )
 );
+} else {
+  console.warn('⚠️  GitHub OAuth not configured: GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET are required');
+}
 
 export default passport;
 

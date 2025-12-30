@@ -27,6 +27,9 @@ import sponsorRoutes from './routes/sponsors.js';
 import chatRoutes from './routes/chat.js';
 import notificationRoutes from './routes/notifications.js';
 import adminRoutes from './routes/admin.js';
+import participantRoutes from './routes/participants.js';
+import paymentRoutes from './routes/payments.js';
+import { getLandingPageStats } from './controllers/publicStatsController.js';
 
 dotenv.config();
 
@@ -76,11 +79,16 @@ const corsOptions = {
 app.use(cors(corsOptions));
 
 // Middleware
+// Stripe webhook needs raw body, so we handle it separately
+app.use('/api/payments/stripe/webhook', express.raw({ type: 'application/json' }));
 app.use(express.json());
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // Initialize Passport
 app.use(passport.initialize());
+
+// Public routes (no authentication required)
+app.get('/api/stats/landing', getLandingPageStats);
 
 // Routes
 app.use('/api/auth', authRoutes);
@@ -98,6 +106,8 @@ app.use('/api/sponsors', sponsorRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/participants', participantRoutes);
+app.use('/api/payments', paymentRoutes);
 
 // Test route
 app.get('/api/health', (req, res) => {
@@ -791,7 +801,7 @@ io.on('connection', (socket) => {
 const PORT = process.env.PORT || 3002;
 server.listen(PORT, () => {
   console.log(`🎯 Server running on port ${PORT}`);
-  console.log(`📊 Database: ${process.env.DB_NAME}`);
+  console.log(`📊 Database: ${process.env.DB_NAME || 'Not configured'}`);
   console.log(`🔐 Auth routes: http://localhost:${PORT}/api/auth`);
   console.log(`🏆 Hackathon routes: http://localhost:${PORT}/api/hackathons`);
   console.log(`👤 User routes: http://localhost:${PORT}/api/users`);
@@ -802,4 +812,14 @@ server.listen(PORT, () => {
   console.log(`💬 Chat routes: http://localhost:${PORT}/api/chat`);
   console.log(`🌐 Health check: http://localhost:${PORT}/api/health`);
   console.log(`🔌 Socket.io ready on port ${PORT}`);
+}).on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(`❌ Port ${PORT} is already in use. Please stop the other process or use a different port.`);
+    console.error(`   Try: lsof -ti:${PORT} | xargs kill -9`);
+  } else if (error.code === 'EPERM') {
+    console.error(`❌ Permission denied to bind to port ${PORT}. Try running with sudo or use a different port.`);
+  } else {
+    console.error(`❌ Server failed to start:`, error);
+  }
+  process.exit(1);
 });

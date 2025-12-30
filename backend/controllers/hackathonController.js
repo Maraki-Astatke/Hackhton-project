@@ -1,4 +1,6 @@
 import { query } from '../config/database.js';
+import { createNotification } from './notificationController.js';
+import { getIO } from '../services/socketService.js';
 
 // CREATE - Create new hackathon (Organizers only)
 export const createHackathon = async (req, res) => {
@@ -462,6 +464,28 @@ export const registerForHackathon = async (req, res) => {
       }
     }
 
+    // Check if hackathon has ended
+    // Use PostgreSQL's NOW() for comparison to avoid timezone issues
+    if (hackathon.end_date) {
+      const endDateCheck = await query(
+        'SELECT NOW() as current_time, $1::timestamp as end_date, (NOW() > $1::timestamp) as has_ended',
+        [hackathon.end_date]
+      );
+      
+      const { current_time, end_date, has_ended } = endDateCheck.rows[0];
+      
+      console.log('📅 Database current time:', current_time);
+      console.log('📅 Hackathon end date:', end_date);
+      console.log('📅 Has ended:', has_ended);
+      
+      if (has_ended) {
+        console.log('❌ Hackathon has ended');
+        return res.status(400).json({
+          message: 'This hackathon has ended. Registration is no longer available.'
+        });
+      }
+    }
+
     // Check if already registered
     const existingRegistration = await query(
       'SELECT id FROM registrations WHERE user_id = $1 AND hackathon_id = $2',
@@ -678,9 +702,54 @@ export const publishHackathon = async (req, res) => {
       ['published', id]
     );
 
+    const publishedHackathon = updateResult.rows[0];
+
+    // Notify all participants about the new published hackathon
+    try {
+      // Get all users with role 'participant'
+      const participantsResult = await query(
+        'SELECT id FROM users WHERE role = $1',
+        ['participant']
+      );
+
+      console.log(`🔔 Notifying ${participantsResult.rows.length} participants about hackathon: ${publishedHackathon.name}`);
+
+      const io = getIO();
+
+      // Create notification for each participant
+      for (const participant of participantsResult.rows) {
+        try {
+          const notification = await createNotification(participant.id, {
+            title: 'New Hackathon Published',
+            message: `A new hackathon "${publishedHackathon.name}" is now available for registration!`,
+            type: 'hackathon_published',
+            related_entity_type: 'hackathon',
+            related_entity_id: publishedHackathon.id,
+            action_url: `/hackathons/${publishedHackathon.id}`
+          });
+
+          console.log(`✅ Notification created for participant ${participant.id}`);
+
+          // Emit real-time notification via Socket.io (optional)
+          if (io) {
+            io.to(`user-${participant.id}`).emit('new-notification', notification);
+            console.log(`📡 Emitted Socket.io notification to user-${participant.id}`);
+          }
+        } catch (notificationError) {
+          console.error(`❌ Failed to notify participant ${participant.id}:`, notificationError);
+          // Continue with other participants even if one fails
+        }
+      }
+
+      console.log(`✅ Successfully notified participants about hackathon: ${publishedHackathon.name}`);
+    } catch (notificationError) {
+      console.error('❌ Error notifying participants:', notificationError);
+      // Don't fail the publish operation if notifications fail
+    }
+
     res.json({
       message: 'Hackathon published successfully',
-      hackathon: updateResult.rows[0]
+      hackathon: publishedHackathon
     });
 
   } catch (error) {

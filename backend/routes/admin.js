@@ -5,7 +5,11 @@ import {
   getAllOrganizers,
   approveOrganizer,
   rejectOrganizer,
-  getSystemStats
+  getSystemStats,
+  getAllAdvertisements,
+  approveAdvertisement,
+  rejectAdvertisement,
+  getAdvertisementStats
 } from '../controllers/adminController.js';
 
 const router = express.Router();
@@ -28,5 +32,11 @@ router.post('/organizers/:id/reject', rejectOrganizer);
 
 // Get system statistics
 router.get('/stats', getSystemStats);
+
+// Advertisement management
+router.get('/advertisements', getAllAdvertisements);
+router.get('/advertisements/stats', getAdvertisementStats);
+router.post('/advertisements/:id/approve', approveAdvertisement);
+router.post('/advertisements/:id/reject', rejectAdvertisement);
 
 export default router;

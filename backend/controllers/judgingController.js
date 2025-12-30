@@ -1,4 +1,6 @@
 import { query } from '../config/database.js';
+import { createNotification } from './notificationController.js';
+import { getIO } from '../services/socketService.js';
 
 // Judge assignment limits
 const HACKATHON_MIN_JUDGES = 2;
@@ -409,9 +411,9 @@ export const assignJudgeToHackathon = async (req, res) => {
       });
     }
 
-    // Check if hackathon exists and user is the organizer
+    // Check if hackathon exists and user is the organizer (also get name for notification)
     const hackathonResult = await query(
-      'SELECT organizer_id FROM hackathons WHERE id = $1',
+      'SELECT id, organizer_id, name FROM hackathons WHERE id = $1',
       [hackathon_id]
     );
 
@@ -471,6 +473,34 @@ export const assignJudgeToHackathon = async (req, res) => {
        RETURNING *`,
       [hackathon_id, judge_id]
     );
+
+    const hackathon = hackathonResult.rows[0];
+
+    // Notify judge about the assignment
+    try {
+      console.log(`🔔 Notifying judge ${judge_id} about assignment to hackathon: ${hackathon.name}`);
+
+      const notification = await createNotification(judge_id, {
+        title: 'Assigned as Judge',
+        message: `You have been assigned as a judge for "${hackathon.name}" hackathon`,
+        type: 'judge_assigned',
+        related_entity_type: 'hackathon',
+        related_entity_id: hackathon.id,
+        action_url: `/judging/my-hackathons`
+      });
+
+      console.log(`✅ Notification created for judge ${judge_id}`);
+
+      // Emit real-time notification via Socket.io
+      const io = getIO();
+      if (io) {
+        io.to(`user-${judge_id}`).emit('new-notification', notification);
+        console.log(`📡 Emitted Socket.io notification to user-${judge_id}`);
+      }
+    } catch (notificationError) {
+      console.error('❌ Error notifying judge:', notificationError);
+      // Don't fail the assignment if notification fails
+    }
 
     res.status(201).json({
       message: 'Judge assigned to hackathon successfully',
@@ -1066,6 +1096,78 @@ export const getHackathonResults = async (req, res) => {
     console.error('Get results error:', error);
     res.status(500).json({
       message: 'Internal server error fetching results'
+    });
+  }
+};
+
+// Get mentor results - shows results for teams they mentored in assigned hackathons
+export const getMentorResults = async (req, res) => {
+  try {
+    const { hackathon_id } = req.query;
+    const mentorId = req.user.id;
+
+    // Check if user is a mentor
+    if (req.user.role !== 'mentor') {
+      return res.status(403).json({
+        message: 'Only mentors can view their results'
+      });
+    }
+
+    if (!hackathon_id) {
+      return res.status(400).json({
+        message: 'Hackathon ID is required'
+      });
+    }
+
+    // Verify mentor is assigned to this hackathon
+    const hackathonCheck = await query(
+      'SELECT id FROM hackathon_mentors WHERE hackathon_id = $1 AND mentor_id = $2',
+      [hackathon_id, mentorId]
+    );
+
+    if (hackathonCheck.rows.length === 0) {
+      return res.status(403).json({
+        message: 'You are not assigned to this hackathon'
+      });
+    }
+
+    // Get results for projects from teams the mentor is assigned to in this hackathon
+    const result = await query(
+      `SELECT 
+        p.id as project_id,
+        p.title as project_title,
+        p.description,
+        t.id as team_id,
+        t.name as team_name,
+        AVG(pe.overall_score) as average_score,
+        COUNT(pe.id) as evaluation_count,
+        json_agg(
+          DISTINCT jsonb_build_object(
+            'technology', pts.technology,
+            'category', pts.category
+          )
+        ) FILTER (WHERE pts.technology IS NOT NULL) as tech_stack
+       FROM projects p
+       JOIN teams t ON p.team_id = t.id
+       JOIN mentor_assignments ma ON t.id = ma.team_id AND ma.hackathon_id = $1 AND ma.mentor_id = $2
+       LEFT JOIN project_evaluations pe ON p.id = pe.project_id AND pe.status = 'completed'
+       LEFT JOIN project_tech_stack pts ON p.id = pts.project_id
+       WHERE p.hackathon_id = $1 AND p.withdrawn = false
+       GROUP BY p.id, t.id, t.name
+       HAVING COUNT(pe.id) > 0
+       ORDER BY average_score DESC NULLS LAST`,
+      [hackathon_id, mentorId]
+    );
+
+    res.json({
+      results: result.rows,
+      hackathon_id: parseInt(hackathon_id)
+    });
+
+  } catch (error) {
+    console.error('Get mentor results error:', error);
+    res.status(500).json({
+      message: 'Internal server error fetching mentor results'
     });
   }
 };

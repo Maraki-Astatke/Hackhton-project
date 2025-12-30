@@ -11,6 +11,7 @@ import {
   getEvaluationDetails,
   declareConflict,
   getHackathonResults,
+  getMentorResults,
   getMyJudgingCriteria,
   getHackathonCriteria,
   createJudgingCriterion,
@@ -49,5 +50,8 @@ router.post('/conflicts', requireRole(['judge']), declareConflict);
 
 // Public results (can be accessed by anyone)
 router.get('/results', getHackathonResults);
+
+// Mentor-only routes
+router.get('/mentor/results', requireRole(['mentor']), getMentorResults);
 
 export default router;

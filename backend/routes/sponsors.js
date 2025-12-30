@@ -24,8 +24,9 @@ import { authenticateToken, requireRole } from '../middleware/auth.js';
 
 const router = express.Router();
 
-// Public route - no authentication required
+// Public routes - no authentication required
 router.get('/advertisements/public', getPublicAdvertisements);
+router.get('/tiers', getSponsorshipTiers); // Public - anyone can view tiers
 
 // All other routes require authentication and sponsor role
 router.use(authenticateToken);
@@ -38,7 +39,6 @@ router.get('/stats', getStats);
 router.get('/sponsorships', getMySponsorships);
 router.post('/sponsorships/request', requestSponsorship);
 router.delete('/sponsorships/:sponsorshipId', deleteSponsorship);
-router.get('/tiers', getSponsorshipTiers);
 
 // Company Profile
 router.get('/profile', getCompanyProfile);

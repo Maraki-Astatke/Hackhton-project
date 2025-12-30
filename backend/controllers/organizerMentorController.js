@@ -1,4 +1,6 @@
 import { query } from '../config/database.js';
+import { createNotification } from './notificationController.js';
+import { getIO } from '../services/socketService.js';
 
 // Get all mentors (for organizer to assign)
 export const getAllMentors = async (req, res) => {
@@ -89,9 +91,9 @@ export const assignMentorToTeam = async (req, res) => {
       });
     }
 
-    // Verify hackathon belongs to organizer
+    // Verify hackathon belongs to organizer (also get name for notification)
     const hackathonCheck = await query(
-      'SELECT organizer_id FROM hackathons WHERE id = $1',
+      'SELECT id, organizer_id, name FROM hackathons WHERE id = $1',
       [hackathon_id]
     );
 
@@ -119,9 +121,9 @@ export const assignMentorToTeam = async (req, res) => {
       });
     }
 
-    // Verify team exists and belongs to hackathon
+    // Verify team exists and belongs to hackathon (also get name for notification)
     const teamCheck = await query(
-      'SELECT id FROM teams WHERE id = $1 AND hackathon_id = $2',
+      'SELECT id, name FROM teams WHERE id = $1 AND hackathon_id = $2',
       [team_id, hackathon_id]
     );
 
@@ -150,6 +152,35 @@ export const assignMentorToTeam = async (req, res) => {
        RETURNING *`,
       [mentor_id, team_id, hackathon_id]
     );
+
+    const hackathon = hackathonCheck.rows[0];
+    const team = teamCheck.rows[0];
+
+    // Notify mentor about the team assignment
+    try {
+      console.log(`🔔 Notifying mentor ${mentor_id} about assignment to team: ${team.name}`);
+
+      const notification = await createNotification(mentor_id, {
+        title: 'Assigned to Team',
+        message: `You have been assigned to mentor team "${team.name}" for "${hackathon.name}" hackathon`,
+        type: 'mentor_assigned',
+        related_entity_type: 'team',
+        related_entity_id: team.id,
+        action_url: `/mentors/teams`
+      });
+
+      console.log(`✅ Notification created for mentor ${mentor_id}`);
+
+      // Emit real-time notification via Socket.io
+      const io = getIO();
+      if (io) {
+        io.to(`user-${mentor_id}`).emit('new-notification', notification);
+        console.log(`📡 Emitted Socket.io notification to user-${mentor_id}`);
+      }
+    } catch (notificationError) {
+      console.error('❌ Error notifying mentor:', notificationError);
+      // Don't fail the assignment if notification fails
+    }
 
     res.status(201).json({
       message: 'Mentor assigned to team successfully',
@@ -237,9 +268,9 @@ export const assignMentorToHackathon = async (req, res) => {
       });
     }
 
-    // Check if hackathon exists and user is the organizer
+    // Check if hackathon exists and user is the organizer (also get name for notification)
     const hackathonResult = await query(
-      'SELECT organizer_id FROM hackathons WHERE id = $1',
+      'SELECT id, organizer_id, name FROM hackathons WHERE id = $1',
       [hackathon_id]
     );
 
@@ -286,6 +317,34 @@ export const assignMentorToHackathon = async (req, res) => {
        RETURNING *`,
       [hackathon_id, mentor_id]
     );
+
+    const hackathon = hackathonResult.rows[0];
+
+    // Notify mentor about the assignment
+    try {
+      console.log(`🔔 Notifying mentor ${mentor_id} about assignment to hackathon: ${hackathon.name}`);
+
+      const notification = await createNotification(mentor_id, {
+        title: 'Assigned as Mentor',
+        message: `You have been assigned as a mentor for "${hackathon.name}" hackathon`,
+        type: 'mentor_assigned',
+        related_entity_type: 'hackathon',
+        related_entity_id: hackathon.id,
+        action_url: `/mentor/hackathons`
+      });
+
+      console.log(`✅ Notification created for mentor ${mentor_id}`);
+
+      // Emit real-time notification via Socket.io
+      const io = getIO();
+      if (io) {
+        io.to(`user-${mentor_id}`).emit('new-notification', notification);
+        console.log(`📡 Emitted Socket.io notification to user-${mentor_id}`);
+      }
+    } catch (notificationError) {
+      console.error('❌ Error notifying mentor:', notificationError);
+      // Don't fail the assignment if notification fails
+    }
 
     res.status(201).json({
       message: 'Mentor assigned to hackathon successfully',

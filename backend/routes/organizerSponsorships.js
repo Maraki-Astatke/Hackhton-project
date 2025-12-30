@@ -1,5 +1,6 @@
 import express from 'express';
 import {
+  getAllSponsors,
   getSponsorshipRequests,
   approveSponsorshipRequest,
   rejectSponsorshipRequest,
@@ -17,6 +18,9 @@ router.use(requireRole(['organizer']));
 
 // All routes require approved organizer
 router.use(requireApprovedOrganizer);
+
+// Get all sponsors (for selecting when adding sponsors)
+router.get('/sponsors', getAllSponsors);
 
 // Get sponsorship requests for organizer's hackathons
 router.get('/requests', getSponsorshipRequests);
