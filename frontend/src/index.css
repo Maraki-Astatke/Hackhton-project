@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+/* Tailwind CSS v4 requires explicit dark mode variant declaration */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-0999b3: #0999b3;
+  --color-0a7e9e: #0a7e9e;
+  --color-10b981: #10b981;
+  --color-0ea76e: #0ea76e;
+  --color-8b5cf6: #8b5cf6;
+  --color-7c3aed: #7c3aed;
+  --color-f59e0b: #f59e0b;
+  --color-d97706: #d97706;
+  --color-ec4899: #ec4899;
+  --color-db2777: #db2777;
+}
+
+* {
+  font-family: 'Inter', sans-serif;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: 'Averia Serif Libre', serif;
+}
+
+/* Light mode (default) - white/light colors - FORCE WHITE */
+html:not(.dark) {
+  background-color: #ffffff !important; /* white - force white */
+  color: #111827 !important; /* gray-900 - dark text */
+}
+
+html:not(.dark) body {
+  background-color: #f9fafb !important; /* gray-50 - force light gray */
+  color: #111827 !important; /* gray-900 - dark text */
+}
+
+html:not(.dark) #root {
+  background-color: #f9fafb !important; /* gray-50 */
+}
+
+/* Dark mode - dark colors */
+html.dark {
+  background-color: #111827; /* gray-900 */
+  color: #f9fafb; /* gray-50 - light text */
+}
+
+html.dark body {
+  background-color: #111827; /* gray-900 */
+  color: #f9fafb; /* gray-50 - light text */
+}
+
+html.dark #root {
+  background-color: #111827; /* gray-900 */
+}
+
+/* Base styles */
+html {
+  background-color: #ffffff; /* white - default */
+  color: #111827; /* gray-900 - dark text */
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+body {
+  background-color: #f9fafb; /* gray-50 - default light mode */
+  color: #111827; /* gray-900 - dark text */
+  transition: background-color 0.2s ease, color 0.2s ease;
+  min-height: 100vh;
+}
+
+#root {
+  background-color: #f9fafb; /* gray-50 - default light mode */
+  min-height: 100vh;
+}
+
